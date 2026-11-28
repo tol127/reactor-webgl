@@ -38,6 +38,7 @@ let FBO_BLUR_PASSES = 8;
 let FULL_BLOOM = true;
 let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85]; //Bloom染色
 let EDGE_WIDTH = 1;  //px
+let MAX_DPR = 2;
 let SCALE = 1;
 
 zoom /= SCALE;
@@ -45,8 +46,8 @@ zoom /= SCALE;
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.7.10';
-const DATE = '2026-11-22';
+const VERSION = '1.7.11';
+const DATE = '2026-11-28';
 
 /* ============================================================
  *  控制棒数据
@@ -795,7 +796,7 @@ function buildGeometry() {
 
 function size() {
   const rect = canvas.getBoundingClientRect();
-  const d = Math.min(devicePixelRatio || 1, 2);
+  const d = Math.min(devicePixelRatio || 1, MAX_DPR);
   canvas.width = Math.max(1, Math.round(rect.width * d));
   canvas.height = Math.max(1, Math.round(rect.height * d));
   canvasW = Math.max(1, canvas.clientWidth);
