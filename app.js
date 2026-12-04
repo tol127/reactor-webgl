@@ -46,8 +46,8 @@ zoom /= SCALE;
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.7.11';
-const DATE = '2026-11-28';
+const VERSION = '1.8.0';
+const DATE = '2026-12-4';
 
 /* ============================================================
  *  控制棒数据
@@ -134,7 +134,7 @@ const Bloom = (function () {
   let fboBright = null, fboBlur = null;
   let fboScene = null;
 
-  let progBright = null, progBlur = null;
+  let progBright = null, progBlur = null, progCopy = null;
   let progCompositeMulti = null;
   let progCompositeSingle = null;
   let quadBuf = null;
@@ -243,6 +243,15 @@ const Bloom = (function () {
       color *= vig;
       fragColor = vec4(color, scene.a);
     }`;
+    
+  const FS_COPY = `#version 300 es
+    precision mediump float;
+    in vec2 vUV;
+    uniform sampler2D uTexture;
+    out vec4 fragColor;
+    void main(){ 
+      fragColor = texture(uTexture, vUV); 
+    }`;
 
   /* ---------- 工具函数 ---------- */
 
@@ -330,6 +339,7 @@ const Bloom = (function () {
     gl = glCtx;
     if (opts && opts.sceneHasAlpha !== undefined) sceneHasAlpha = opts.sceneHasAlpha;
 
+    progCopy = link(VS_QUAD, FS_COPY);
     progBright = link(VS_QUAD, FS_BRIGHT);
     progBlur = link(VS_QUAD, FS_BLUR);
     progCompositeMulti = link(VS_QUAD, FS_COMPOSITE_MULTI);
@@ -355,6 +365,9 @@ const Bloom = (function () {
         uScene: gl.getUniformLocation(progCompositeSingle, 'uScene'),
         uBloom: gl.getUniformLocation(progCompositeSingle, 'uBloom'),
         uIntensity: gl.getUniformLocation(progCompositeSingle, 'uIntensity')
+      },
+      copy: { 
+        uTexture: gl.getUniformLocation(progCopy, 'uTexture') 
       }
     };
 
@@ -383,6 +396,8 @@ const Bloom = (function () {
     const sw = Math.max(1, Math.round(width * SS));
     const sh = Math.max(1, Math.round(height * SS));
     fboScene = createFBO(sw, sh);
+    
+    if (FBO_Bloom <= 0) return;
 
     if (MULTI_LEVEL) {
       for (let i = 0; i < LEVELS; i++) {
@@ -412,6 +427,17 @@ const Bloom = (function () {
   }
 
   function endScene() {
+    if (FBO_Bloom <= 0) {
+      // 直接把 fboScene 贴到屏幕，不做 bright/blur/composite
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(progCopy);
+      bindTexture(fboScene.tex, 0);
+      gl.uniform1i(U.copy.uTexture, 0);
+      drawQuad(progCopy);
+      return;
+    }
+    
     if (MULTI_LEVEL) endSceneMulti();
     else endSceneSingle();
   }
@@ -506,7 +532,7 @@ const Bloom = (function () {
 
   return {
     init, resize, beginScene, endScene, setParams,
-    get levels(){ return MULTI_LEVEL ? LEVELS : 1; },
+    get levels(){ return (FBO_Bloom <= 0) ? 0 : (MULTI_LEVEL ? LEVELS : 1); },
     get ssaa()  { return FBO_SS; }
   };
 
@@ -1080,6 +1106,28 @@ async function start() {
   }
 }
 
+async function readFileWithProgress(file, onProgress, signal) {
+  const CHUNK = 4 * 1024 * 1024;           // 4MB
+  const total = file.size;
+  const chunks = [];
+  let read = 0;
+
+  while (read < total) {
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    const end = Math.min(read + CHUNK, total);
+    const buf = await file.slice(read, end).arrayBuffer();
+    chunks.push(buf);
+    read = end;
+    onProgress?.({ loaded: read, total, percent: read / total });
+    await new Promise(r => setTimeout(r, 0));  // 让出事件循环
+  }
+
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(new Uint8Array(c), off); off += c.byteLength; }
+  return out.buffer;
+}
+
 /* ============================================================
  *  事件绑定
  * ============================================================ */
@@ -1125,21 +1173,38 @@ $('upload').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const f = e.target.files[0];
   if (!f) return;
-  
-  // 拦截 MKV
   if (f.name.toLowerCase().endsWith('.mkv')) {
-    console.warn("对 MKV 格式的支持不佳。建议使用 MP3 / MPA / M4A / FLAC 等格式。");
+    console.warn('对 MKV 格式的支持不佳。建议使用 MP3 / MPA / M4A / FLAC 等格式。');
   }
   stop();
-  const id = session;
+  const id = ++session;
   loading = true;
-  $('message').textContent = '正在读取音频…';
-  
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  window.addEventListener('pagehide', onAbort, { once: true });
+
   try {
     await audio();
     if (id !== session) return;
-    const decoded = await ctx.decodeAudioData(await f.arrayBuffer());
+
+    // ---- 读取阶段：实时进度 ----
+    $('message').textContent = '正在读取音频...... 0%';
+    const arrayBuf = await readFileWithProgress(f, ({ loaded, total, percent }) => {
+      if (id !== session) return;
+      const pct = Math.round(percent * 100);
+      const mb = (loaded / 1048576).toFixed(1);
+      const totalMb = (total / 1048576).toFixed(1);
+      $('message').textContent = `正在读取音频… ${pct}% (${mb} / ${totalMb} MB)`;
+    }, ac.signal);
+
     if (id !== session) return;
+
+    // ---- 解码阶段：不可分块，给个提示 ----
+    $('message').textContent = '正在解码音频...... （这可能需要一个世纪）';
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const decoded = await ctx.decodeAudioData(arrayBuf);
+    if (id !== session) return;
+
     buffer = decoded;
     mode = 'file';
     offset = 0;
@@ -1150,9 +1215,12 @@ $('file').onchange = async e => {
     update();
     loading = false;
     await start();
+    $('message').textContent = '音频仅在本机处理，不会上传。';
   } catch (err) {
+    if (err.name === 'AbortError') return;
     $('message').textContent = '无法读取该文件，请尝试 MP3 或 WAV 音频。';
   } finally {
+    window.removeEventListener('pagehide', onAbort);
     loading = false;
     e.target.value = '';
   }
@@ -1292,7 +1360,7 @@ size();
 requestAnimationFrame(frame);
 
 $('ssaa').textContent = Bloom.ssaa + 'x';
-$('bloomLevels').textContent = Bloom.levels + 'x';
+$('bloomLevels').textContent = (Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
 $('version').textContent = 'v' + VERSION + ' ' + DATE;
 $('scale').textContent = SCALE + 'x'
 
