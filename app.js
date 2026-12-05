@@ -46,8 +46,8 @@ zoom /= SCALE;
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.8.0';
-const DATE = '2026-12-4';
+const VERSION = '1.8.1';
+const DATE = '2026-12-5';
 
 /* ============================================================
  *  控制棒数据
@@ -1106,26 +1106,38 @@ async function start() {
   }
 }
 
+/* ============================================================
+ *  文件读取：小于阈值直接读，否则分块读 + 进度
+ * ============================================================ */
+const GB = 1073741824, MB = 1048576, KB = 1024;
+const DIRECT_READ_LIMIT = 100 * MB;
+const CHUNK = 1 * MB;
+
 async function readFileWithProgress(file, onProgress, signal) {
-  const CHUNK = 4 * 1024 * 1024;           // 4MB
   const total = file.size;
-  const chunks = [];
-  let read = 0;
+  const out = new Uint8Array(total);     // 只分配一次
+  let off = 0, lastYield = performance.now();
 
-  while (read < total) {
+  while (off < total) {
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-    const end = Math.min(read + CHUNK, total);
-    const buf = await file.slice(read, end).arrayBuffer();
-    chunks.push(buf);
-    read = end;
-    onProgress?.({ loaded: read, total, percent: read / total });
-    await new Promise(r => setTimeout(r, 0));  // 让出事件循环
-  }
+    const end = Math.min(off + CHUNK, total);
+    const buf = await file.slice(off, end).arrayBuffer();
+    out.set(new Uint8Array(buf), off);   // 就地写入
+    off = end;
+    onProgress?.({ loaded: off, total, percent: off / total });
 
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(new Uint8Array(c), off); off += c.byteLength; }
+    if (performance.now() - lastYield >= 12) {   // 按时间让出，不按块
+      await new Promise(r => setTimeout(r, 0));
+      lastYield = performance.now();
+    }
+  }
   return out.buffer;
+}
+
+/* 统一入口：大文件带进度，小文件直读 */
+function loadFileBuffer(file, onProgress, signal) {
+  if (file.size <= DIRECT_READ_LIMIT) return file.arrayBuffer();
+  return readFileWithProgress(file, onProgress, signal);
 }
 
 /* ============================================================
@@ -1173,36 +1185,42 @@ $('upload').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const f = e.target.files[0];
   if (!f) return;
+
   if (f.name.toLowerCase().endsWith('.mkv')) {
     console.warn('对 MKV 格式的支持不佳。建议使用 MP3 / MPA / M4A / FLAC 等格式。');
   }
+
   stop();
-  const id = ++session;
+  const id = session;
   loading = true;
+
+  const bigFile = f.size > DIRECT_READ_LIMIT;
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   window.addEventListener('pagehide', onAbort, { once: true });
+
+  const setMsg = msg => { if (id === session) $('message').textContent = msg; };
 
   try {
     await audio();
     if (id !== session) return;
 
-    // ---- 读取阶段：实时进度 ----
-    $('message').textContent = '正在读取音频...... 0%';
-    const arrayBuf = await readFileWithProgress(f, ({ loaded, total, percent }) => {
+    setMsg(bigFile ? '正在读取音频...... 0%' : '正在读取音频......');
+    const arrayBuf = await loadFileBuffer(f, bigFile ? ({ loaded, total, percent }) => {
       if (id !== session) return;
       const pct = Math.round(percent * 100);
-      const mb = (loaded / 1048576).toFixed(1);
-      const totalMb = (total / 1048576).toFixed(1);
-      $('message').textContent = `正在读取音频… ${pct}% (${mb} / ${totalMb} MB)`;
-    }, ac.signal);
+      $('message').textContent =
+        `正在读取音频...... ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+    } : null, ac.signal);
 
     if (id !== session) return;
 
-    // ---- 解码阶段：不可分块，给个提示 ----
-    $('message').textContent = '正在解码音频...... （这可能需要一个世纪）';
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const decoded = await ctx.decodeAudioData(arrayBuf);
+    setMsg(bigFile ? '正在解码音频...... （这可能需要一个世纪）' : '正在解码音频......');
+
+    await new Promise(r => {requestAnimationFrame(() => requestAnimationFrame(r));setTimeout(r, 100);});
+    if (id !== session) return;
+
+    const decoded = await ctx.decodeAudioData(arrayBuf);   // 会 detach arrayBuf
     if (id !== session) return;
 
     buffer = decoded;
@@ -1215,14 +1233,17 @@ $('file').onchange = async e => {
     update();
     loading = false;
     await start();
-    $('message').textContent = '音频仅在本机处理，不会上传。';
+    setMsg('音频仅在本机处理，不会上传。');
   } catch (err) {
     if (err.name === 'AbortError') return;
-    $('message').textContent = '无法读取该文件，请尝试 MP3 或 WAV 音频。';
+    console.warn('[load file]', err);
+    setMsg(err.name === 'EncodingError'
+      ? '该文件无法解码，请尝试 MP3 / M4A / WAV 音频。'
+      : '读取失败：可能文件过大或内存不足。');
   } finally {
     window.removeEventListener('pagehide', onAbort);
-    loading = false;
-    e.target.value = '';
+    if (id === session) loading = false;   // 只允许当前任务清 loading
+    e.target.value = '';                   // 允许再次选择同一个文件
   }
 };
 
