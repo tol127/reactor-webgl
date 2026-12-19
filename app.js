@@ -9,7 +9,7 @@ const spec = $('spectrum');
 const sg = spec.getContext('2d');
 
 /* ============================================================
- *  常量
+ *  常量 / 状态
  * ============================================================ */
 let ctx, analyser, bins, wave, master, stream, source, buffer;
 let started = 0, offset = 0, mode = 'demo', playing = false, loading = false;
@@ -28,16 +28,16 @@ let lastSortedAngle = NaN;
 let MAX_HZ = 16000;
 let DOT_SEG = 8;
 let RING_STEP = 64;
-let DRAW_DOT = true; //绘制点
-let DRAW_EDGE = true; //绘制棱(边)
+let DRAW_DOT = true;
+let DRAW_EDGE = true;
 let LOOP = true;
 let MAX_VERTS = 100000;
-let FBO_SS = 2; //SCALE调大时可以适当减少
-let FBO_Bloom = 1; //SCALE调大时可以适当增加
-let FBO_BLUR_PASSES = 8;
+let FBO_SS = 2;
+let FBO_Bloom = 1;
+let FBO_BLUR_PASSES = 4;
 let FULL_BLOOM = true;
-let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85]; //Bloom染色
-let EDGE_WIDTH = 1;  //px
+let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85];
+let EDGE_WIDTH = 1;
 let MAX_DPR = 2;
 let SCALE = 1;
 
@@ -46,8 +46,8 @@ zoom /= SCALE;
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.8.1';
-const DATE = '2026-12-5';
+const VERSION = '1.9.0';
+const DATE = '2026-12-19';
 
 /* ============================================================
  *  控制棒数据
@@ -68,15 +68,22 @@ const N = rods.length;
 /* ============================================================
  *  WebGL 初始化
  * ============================================================ */
-const gl = canvas.getContext('webgl2', {
+const GL_OPTIONS = {
   antialias: true,
   alpha: true,
   premultipliedAlpha: true,
   powerPreference: 'high-performance'
-});
+};
+let gl = canvas.getContext('webgl2', GL_OPTIONS);
+const GL2 = !!gl;
+if (!gl) gl = canvas.getContext('webgl', GL_OPTIONS) || canvas.getContext('experimental-webgl', GL_OPTIONS);
 if (!gl) {
-  document.body.innerHTML = '<p style="color:#fff;padding:40px;font-family:sans-serif">当前浏览器不支持 WebGL2。</p>';
-  throw new Error('no webgl2');
+  document.body.innerHTML =
+    '<div style="max-width:520px;margin:18vh auto;padding:0 24px;color:#e6eadf;font:16px/1.7 Arial,\'PingFang SC\',sans-serif">' +
+    '<h1 style="font-size:20px;font-weight:500;margin:0 0 12px">当前浏览器无法启动 WebGL</h1>' +
+    '<p style="color:#8e998a;margin:0">请更新浏览器后重试；电脑上也可开启“硬件加速”，或换用 Chrome / Edge / Safari。' +
+    '微信等应用内浏览器可能禁用了 3D 渲染，请点右上角“在浏览器中打开”。</p></div>';
+  throw new Error('no webgl');
 }
 
 /* ---------- 主场景 Shader ---------- */
@@ -97,9 +104,23 @@ void main(){
   fragColor = vec4(vColor, 1.0);
 }`;
 
+function glsl(type, src) {
+  if (GL2) return src;
+  let s = src.replace(/^#version 300 es\s*/, '');
+  if (type === gl.VERTEX_SHADER) {
+    s = s.replace(/\bin\s+/g, 'attribute ').replace(/\bout\s+/g, 'varying ');
+  } else {
+    s = s.replace(/\bin\s+/g, 'varying ')
+      .replace(/out\s+vec4\s+fragColor\s*;/, '')
+      .replace(/\bfragColor\b/g, 'gl_FragColor')
+      .replace(/\btexture\s*\(/g, 'texture2D(');
+  }
+  return s;
+}
+
 function compile(type, src) {
   const s = gl.createShader(type);
-  gl.shaderSource(s, src);
+  gl.shaderSource(s, glsl(type, src));
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
     throw new Error('Shader compile error: ' + gl.getShaderInfoLog(s));
@@ -145,8 +166,10 @@ const Bloom = (function () {
   let threshold = 0.25;
   let intensity = 1.8;
   let radius = 2.5;
-  let singleRadius = 3.5;
+  let singleRadius = 2.5;
   let sceneHasAlpha = true;
+  let sceneSS = FBO_SS;
+  let enabled = true;
 
   /* ---------- Shader ---------- */
 
@@ -239,7 +262,7 @@ const Bloom = (function () {
       float maxC = max(max(color.r, color.g), color.b);
       color *= (1.0 - smoothstep(1.0, 1.6, maxC) * 0.4);
       vec2 uv = vUV - 0.5;
-      float vig = 1.0 - dot(uv, uv) * 1.6;
+      float vig = 1.0 - dot(uv, uv) * 0.8;
       color *= vig;
       fragColor = vec4(color, scene.a);
     }`;
@@ -257,7 +280,7 @@ const Bloom = (function () {
 
   function compile2(type, src) {
     const s = gl.createShader(type);
-    gl.shaderSource(s, src);
+    gl.shaderSource(s, glsl(type, src));
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
       throw new Error('Bloom shader error: ' + gl.getShaderInfoLog(s));
@@ -338,47 +361,52 @@ const Bloom = (function () {
   function init(glCtx, w, h, opts) {
     gl = glCtx;
     if (opts && opts.sceneHasAlpha !== undefined) sceneHasAlpha = opts.sceneHasAlpha;
-
-    progCopy = link(VS_QUAD, FS_COPY);
-    progBright = link(VS_QUAD, FS_BRIGHT);
-    progBlur = link(VS_QUAD, FS_BLUR);
-    progCompositeMulti = link(VS_QUAD, FS_COMPOSITE_MULTI);
-    progCompositeSingle = link(VS_QUAD, FS_COMPOSITE_SINGLE);
-
-    // ---- 一次性缓存所有 uniform location----
-    U = {
-      bright: {
-        uScene: gl.getUniformLocation(progBright, 'uScene'),
-        uThreshold: gl.getUniformLocation(progBright, 'uThreshold')
-      },
-      blur: {
-        uTexture: gl.getUniformLocation(progBlur, 'uTexture'),
-        uDirection: gl.getUniformLocation(progBlur, 'uDirection')
-      },
-      compMulti: {
-        uScene: gl.getUniformLocation(progCompositeMulti, 'uScene'),
-        uIntensity: gl.getUniformLocation(progCompositeMulti, 'uIntensity'),
-        uBloom: [0, 1, 2, 3].map(i => gl.getUniformLocation(progCompositeMulti, 'uBloom' + i)),
-        uW:     [0, 1, 2, 3].map(i => gl.getUniformLocation(progCompositeMulti, 'uW' + i))
-      },
-      compSingle: {
-        uScene: gl.getUniformLocation(progCompositeSingle, 'uScene'),
-        uBloom: gl.getUniformLocation(progCompositeSingle, 'uBloom'),
-        uIntensity: gl.getUniformLocation(progCompositeSingle, 'uIntensity')
-      },
-      copy: { 
-        uTexture: gl.getUniformLocation(progCopy, 'uTexture') 
-      }
-    };
-
-    quadBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1, -1,  1, -1, -1,  1,
-      -1,  1,  1, -1,  1,  1,
-    ]), gl.STATIC_DRAW);
-
-    resize(w, h);
+    
+    try {
+      progCopy = link(VS_QUAD, FS_COPY);
+      progBright = link(VS_QUAD, FS_BRIGHT);
+      progBlur = link(VS_QUAD, FS_BLUR);
+      progCompositeMulti = link(VS_QUAD, FS_COMPOSITE_MULTI);
+      progCompositeSingle = link(VS_QUAD, FS_COMPOSITE_SINGLE);
+  
+      // ---- 一次性缓存所有 uniform location----
+      U = {
+        bright: {
+          uScene: gl.getUniformLocation(progBright, 'uScene'),
+          uThreshold: gl.getUniformLocation(progBright, 'uThreshold')
+        },
+        blur: {
+          uTexture: gl.getUniformLocation(progBlur, 'uTexture'),
+          uDirection: gl.getUniformLocation(progBlur, 'uDirection')
+        },
+        compMulti: {
+          uScene: gl.getUniformLocation(progCompositeMulti, 'uScene'),
+          uIntensity: gl.getUniformLocation(progCompositeMulti, 'uIntensity'),
+          uBloom: [0, 1, 2, 3].map(i => gl.getUniformLocation(progCompositeMulti, 'uBloom' + i)),
+          uW:     [0, 1, 2, 3].map(i => gl.getUniformLocation(progCompositeMulti, 'uW' + i))
+        },
+        compSingle: {
+          uScene: gl.getUniformLocation(progCompositeSingle, 'uScene'),
+          uBloom: gl.getUniformLocation(progCompositeSingle, 'uBloom'),
+          uIntensity: gl.getUniformLocation(progCompositeSingle, 'uIntensity')
+        },
+        copy: { 
+          uTexture: gl.getUniformLocation(progCopy, 'uTexture') 
+        }
+      };
+  
+      quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1,  1, -1, -1,  1,
+        -1,  1,  1, -1,  1,  1,
+      ]), gl.STATIC_DRAW);
+  
+      resize(w, h);
+    } catch (e) {
+      console.warn('[Bloom] init failed, fallback to direct rendering:', e);
+      enabled = false;
+    }
   }
 
   function resize(w, h) {
@@ -391,31 +419,59 @@ const Bloom = (function () {
     blurFBOs.forEach(destroyFBO);
     bloomFBOs = [];
     blurFBOs = [];
+    
+    if (!enabled) return;
 
-    const SS = FBO_SS;
+    let SS = FBO_SS;
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    if (Math.max(width, height) * SS > maxTex) SS = 1;
+    sceneSS = SS;
+    
     const sw = Math.max(1, Math.round(width * SS));
     const sh = Math.max(1, Math.round(height * SS));
-    fboScene = createFBO(sw, sh);
     
-    if (FBO_Bloom <= 0) return;
-
-    if (MULTI_LEVEL) {
-      for (let i = 0; i < LEVELS; i++) {
-        const div = Math.pow(2, i + 1);
-        const bw = Math.max(1, Math.floor(width / div));
-        const bh = Math.max(1, Math.floor(height / div));
-        bloomFBOs.push(createFBO(bw, bh));
-        blurFBOs.push(createFBO(bw, bh));
+    try {
+      fboScene = createFBO(sw, sh);
+      
+      if (FBO_Bloom <= 0) return;
+  
+      if (MULTI_LEVEL) {
+        for (let i = 0; i < LEVELS; i++) {
+          const div = Math.pow(2, i + 1);
+          const bw = Math.max(1, Math.floor(width / div));
+          const bh = Math.max(1, Math.floor(height / div));
+          bloomFBOs.push(createFBO(bw, bh));
+          blurFBOs.push(createFBO(bw, bh));
+        }
+      } else {
+        const bw = Math.max(1, Math.floor(width / 2));
+        const bh = Math.max(1, Math.floor(height / 2));
+        fboBright = createFBO(bw, bh);
+        fboBlur = createFBO(bw, bh);
       }
-    } else {
-      const bw = Math.max(1, Math.floor(width / 2));
-      const bh = Math.max(1, Math.floor(height / 2));
-      fboBright = createFBO(bw, bh);
-      fboBlur = createFBO(bw, bh);
+    } catch(e) {
+      console.warn('[Bloom] resize failed, disabling bloom:', e);
+      destroyFBO(fboScene);
+      destroyFBO(fboBright);
+      destroyFBO(fboBlur);
+      bloomFBOs.forEach(destroyFBO);
+      blurFBOs.forEach(destroyFBO);
+      fboScene = fboBright = fboBlur = null;
+      bloomFBOs = [];
+      blurFBOs = [];
+      enabled = false;
     }
   }
 
   function beginScene() {
+    if (!enabled || !fboScene) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      if (sceneHasAlpha) gl.clearColor(0, 0, 0, 0);
+      else gl.clearColor(0.071, 0.086, 0.078, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, fboScene.fbo);
     gl.viewport(0, 0, fboScene.w, fboScene.h);
     if (sceneHasAlpha) {
@@ -427,6 +483,7 @@ const Bloom = (function () {
   }
 
   function endScene() {
+    if (!enabled || !fboScene) return;
     if (FBO_Bloom <= 0) {
       // 直接把 fboScene 贴到屏幕，不做 bright/blur/composite
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -533,7 +590,8 @@ const Bloom = (function () {
   return {
     init, resize, beginScene, endScene, setParams,
     get levels(){ return (FBO_Bloom <= 0) ? 0 : (MULTI_LEVEL ? LEVELS : 1); },
-    get ssaa()  { return FBO_SS; }
+    get ssaa()  { return sceneSS; },
+    get enabled(){ return enabled; }
   };
 
 })();
@@ -739,7 +797,7 @@ function buildGeometry() {
   const sinA = camSin.v, cosA = camCos.v;
   const sa = sinA, ca = cosA;
   const dotSize = projScale * 0.12;
-  const edgeWidth = EDGE_WIDTH * zoom / (canvas.width / canvasW);
+  const edgeWidth = Math.max(EDGE_WIDTH * zoom, 1.1);
   const sorted = sortedRods;
 
   for (let s = 0; s < sorted.length; s++) {
@@ -822,7 +880,14 @@ function buildGeometry() {
 
 function size() {
   const rect = canvas.getBoundingClientRect();
-  const d = Math.min(devicePixelRatio || 1, MAX_DPR);
+  let d = Math.min(devicePixelRatio || 1, MAX_DPR);
+  
+  // 钳制：画布物理尺寸不得超过 GPU 最大纹理尺寸
+  const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+  if (Math.max(rect.width, rect.height) * d > maxTex) {
+    d = maxTex / Math.max(1, Math.max(rect.width, rect.height));
+  }
+  
   canvas.width = Math.max(1, Math.round(rect.width * d));
   canvas.height = Math.max(1, Math.round(rect.height * d));
   canvasW = Math.max(1, canvas.clientWidth);
@@ -888,8 +953,8 @@ function frame(t) {
   }
 
   // ---- Bloom 动态参数 ----
-  const bloomIntensity = Math.min(1.85, 1.25 + energy * 0.65);
-  const bloomThreshold = Math.max(0.35, 0.45 - energy * 0.15);
+  const bloomIntensity = Math.min(3.00, 1.35 + energy * 0.75);
+  const bloomThreshold = Math.max(0.15, 0.38 - energy * 0.25);
   Bloom.setParams({
     intensity: bloomIntensity,
     threshold: bloomThreshold,
@@ -1025,6 +1090,7 @@ function update() {
   window.__dbg = {
     gl, Bloom, prog, vbo, A,
     version: VERSION, date: DATE,
+    gl2: GL2,
     get vertexCount() { return vertCount; },
     ext: gl.getExtension('EXT_disjoint_timer_query_webgl2')
   };
@@ -1381,7 +1447,7 @@ size();
 requestAnimationFrame(frame);
 
 $('ssaa').textContent = Bloom.ssaa + 'x';
-$('bloomLevels').textContent = (Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
+$('bloomLevels').textContent = (!Bloom.enabled || Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
 $('version').textContent = 'v' + VERSION + ' ' + DATE;
 $('scale').textContent = SCALE + 'x'
 
