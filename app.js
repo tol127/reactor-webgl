@@ -11,7 +11,8 @@ const sg = spec.getContext('2d');
 /* ============================================================
  *  常量 / 状态
  * ============================================================ */
-let ctx, analyser, bins, wave, master, stream, source, buffer;
+let ctx, analyser, bins, wave, master, stream, source, stream2, source2, buffer;
+let media = null, mediaNode = null, fileUrl = '', fileName = '', decodeAbort = null;
 let started = 0, offset = 0, mode = 'demo', playing = false, loading = false;
 let session = 0, rafTime = 0;
 let angle = -0.4, tilt = 0.6, zoom = 1.15, drag = null;
@@ -33,21 +34,22 @@ let DRAW_EDGE = true;
 let LOOP = true;
 let MAX_VERTS = 100000;
 let FBO_SS = 2;
-let FBO_Bloom = 1;
+let FBO_BLOOM = 1;
 let FBO_BLUR_PASSES = 4;
 let FULL_BLOOM = true;
 let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85];
 let EDGE_WIDTH = 1;
 let MAX_DPR = 2;
 let SCALE = 1;
+let USE_DECODE_AUDIO_DATA = false;   // true: decodeAudioData 整段解码；false: <audio> 流式
 
 zoom /= SCALE;
 
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.9.0';
-const DATE = '2026-12-19';
+const VERSION = '1.10.0';
+const DATE = '2026-12-22';
 
 /* ============================================================
  *  控制棒数据
@@ -147,8 +149,8 @@ const Bloom = (function () {
   let gl = null;
   let width = 1, height = 1;
 
-  const MULTI_LEVEL = FBO_Bloom > 1;
-  const LEVELS = MULTI_LEVEL ? Math.min(Math.max(FBO_Bloom, 2), 4) : 0;
+  const MULTI_LEVEL = FBO_BLOOM > 1;
+  const LEVELS = MULTI_LEVEL ? Math.min(Math.max(FBO_BLOOM, 2), 4) : 0;
 
   let bloomFBOs = [];
   let blurFBOs = [];
@@ -166,7 +168,7 @@ const Bloom = (function () {
   let threshold = 0.25;
   let intensity = 1.8;
   let radius = 2.5;
-  let singleRadius = 2.5;
+  let singleRadius = 2.8;
   let sceneHasAlpha = true;
   let sceneSS = FBO_SS;
   let enabled = true;
@@ -433,7 +435,7 @@ const Bloom = (function () {
     try {
       fboScene = createFBO(sw, sh);
       
-      if (FBO_Bloom <= 0) return;
+      if (FBO_BLOOM <= 0) return;
   
       if (MULTI_LEVEL) {
         for (let i = 0; i < LEVELS; i++) {
@@ -484,7 +486,7 @@ const Bloom = (function () {
 
   function endScene() {
     if (!enabled || !fboScene) return;
-    if (FBO_Bloom <= 0) {
+    if (FBO_BLOOM <= 0) {
       // 直接把 fboScene 贴到屏幕，不做 bright/blur/composite
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, width, height);
@@ -589,7 +591,7 @@ const Bloom = (function () {
 
   return {
     init, resize, beginScene, endScene, setParams,
-    get levels(){ return (FBO_Bloom <= 0) ? 0 : (MULTI_LEVEL ? LEVELS : 1); },
+    get levels(){ return (FBO_BLOOM <= 0) ? 0 : (MULTI_LEVEL ? LEVELS : 1); },
     get ssaa()  { return sceneSS; },
     get enabled(){ return enabled; }
   };
@@ -1021,14 +1023,20 @@ function frame(t) {
 
     if (playing && !seeking) {
       let seconds;
-      if (buffer && mode === 'file') {
+      if (media && mode === 'file') {
+        const dur = media.duration;
+        const raw = media.currentTime;
+        if (dur > 0 && isFinite(dur)) $('seek').value = raw / dur * 100;
+        $('elapsed').textContent = format(raw);
+      } else if (buffer && mode === 'file') {
         const elapsed = ctx.currentTime - playStartCtxTime;
-        seconds = (playStartOffset + elapsed) % buffer.duration;
-        $('seek').value = seconds / buffer.duration * 100;
+        const s = (playStartOffset + elapsed) % buffer.duration;
+        $('seek').value = s / buffer.duration * 100;
+        $('elapsed').textContent = format(s);
       } else {
         seconds = offset + (ctx.currentTime - started);
+        $('elapsed').textContent = format(seconds);
       }
-      $('elapsed').textContent = format(seconds);
     }
   }
   requestAnimationFrame(frame);
@@ -1058,20 +1066,133 @@ async function audio() {
   await ctx.resume();
 }
 
+function playFailed(err) {
+  playing = false;
+  loading = false;
+  update();
+  $('message').textContent = (err && err.name === 'NotAllowedError')
+    ? '浏览器阻止了播放，请再点一次播放。'
+    : '无法播放此音频，请尝试其他文件。';
+}
+
+function playMedia(srcUrl) {
+  const m = new Audio();
+  media = m;
+  m.crossOrigin = 'anonymous';
+  m.src = srcUrl;
+  m.loop = LOOP;
+  m.preload = 'metadata';
+
+  mediaNode = ctx.createMediaElementSource(m);
+  mediaNode.connect(analyser);
+  if (offset > 0) m.currentTime = offset;
+
+  m.onloadedmetadata = () => {
+    if (media !== m) return;
+    if (offset > 0 && Math.abs(m.currentTime - offset) > 0.5) m.currentTime = offset;
+    update();
+  };
+  m.onplaying = () => {
+    if (media !== m) return;
+    playing = true;
+    update();
+  };
+  m.onpause = () => {
+    if (media !== m) return;
+    playing = false;
+    update();
+  };
+  m.onended = () => {
+    if (media !== m || LOOP) return;
+    playing = false;
+    update();
+  };
+  m.onerror = () => {
+    if (media !== m) return;
+    playFailed(null);
+  };
+
+  const p = m.play();
+  if (p && p.then) {
+    p.then(() => {
+      if (media !== m) return;
+      if (!m.paused) { playing = true; update(); }
+    }).catch(err => {
+      if (media !== m) return;
+      playFailed(err);
+    });
+  }
+}
+
+async function decodeFile(file, id) {
+  const ac = new AbortController();
+  decodeAbort = ac;
+  const bigFile = file.size > DIRECT_READ_LIMIT;
+  try {
+    $('message').textContent = bigFile ? '正在读取音频...... 0%' : '正在读取音频......';
+    const arrayBuf = await loadFileBuffer(file, bigFile ? ({ loaded, total, percent }) => {
+      if (id !== session) return;
+      const pct = Math.round(percent * 100);
+      $('message').textContent =
+        `正在读取音频...... ${pct}% (${(loaded / MB).toFixed(1)} / ${(total / MB).toFixed(1)} MB)`;
+    } : null, ac.signal);
+    if (id !== session) return;
+
+    $('message').textContent = bigFile ? '正在解码音频...... （这可能需要一个世纪）' : '正在解码音频......';
+    await new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 100); });
+    if (id !== session) return;
+
+    buffer = await ctx.decodeAudioData(arrayBuf);
+    if (id !== session) return;
+    return buffer;
+  } catch (err) {
+    if (err && err.name === 'AbortError') return null;
+    throw err;
+  } finally {
+    if (decodeAbort === ac) decodeAbort = null;
+  }
+}
+
 function stop() {
   session++;
   loading = false;
+  if (decodeAbort) { try { decodeAbort.abort(); } catch (e) {} decodeAbort = null; }
   if (source) {
     source.onended = null;
     try { source.stop?.(); } catch (e) {}
     source.disconnect();
     source = null;
   }
+  if (media) {
+    const src = media.src;
+    media.onloadedmetadata = null;
+    media.onplaying = null;
+    media.onpause = null;
+    media.onended = null;
+    media.onerror = null;
+    try { media.pause(); } catch (e) {}
+    media.removeAttribute('src');
+    try { media.load(); } catch (e) {}
+    if (src && src.indexOf('blob:') === 0) { try { URL.revokeObjectURL(src); } catch (e) {} }
+    media = null;
+  }
+  if (mediaNode) {
+    try { mediaNode.disconnect(); } catch (e) {}
+    mediaNode = null;
+  }
   demoNodes.forEach(n => { try { n.stop?.(); n.disconnect(); } catch (e) {} });
   demoNodes = [];
   if (stream) {
     stream.getTracks().forEach(t => t.stop());
     stream = null;
+  }
+  if (source2) {
+    try { source2.disconnect(); } catch (e) {}
+    source2 = null;
+  }
+  if (stream2) {
+    stream2.getTracks().forEach(t => t.stop());
+    stream2 = null;
   }
   playing = false;
   update();
@@ -1082,11 +1203,29 @@ function update() {
   $('play').setAttribute('aria-label', playing ? '暂停' : '播放');
   $('demo').classList.toggle('selected', mode === 'demo');
   $('mic').classList.toggle('selected', mode === 'mic');
+
+  let dur;
+  if (media && isFinite(media.duration) && media.duration > 0) dur = format(media.duration);
+  else if (buffer && isFinite(buffer.duration) && buffer.duration > 0) dur = format(buffer.duration);
+  else dur = (mode === 'file' ? '--:--' : mode === 'mic' ? 'LIVE' : 'DEMO / LOOP');
+
+  if (mode === 'demo') {
+    $('trackname').textContent = 'REACTOR / 内置信号';
+    $('duration').textContent = 'DEMO / LOOP';
+  } else if (mode === 'mic') {
+    $('trackname').textContent = 'MIC / 本机音频';
+    $('duration').textContent = 'LIVE';
+  } else {
+    $('trackname').textContent = fileName || 'FILE / 本地音频';
+    $('duration').textContent = dur;
+  }
+
   $('status').textContent = playing
     ? '运行中 · ' + (mode === 'demo' ? '演示信号' : mode === 'mic' ? '实时输入' : '音频分析')
     : '待机 · ' + (mode === 'demo' ? '演示预览' : '已暂停');
   $('tracksub').textContent = playing ? '控制棒随频谱实时响应' : '点击播放，启动声场';
-  $('seek').disabled = mode !== 'file';
+  $('seek').disabled = !(mode === 'file' && (media || buffer));
+
   window.__dbg = {
     gl, Bloom, prog, vbo, A,
     version: VERSION, date: DATE,
@@ -1100,6 +1239,11 @@ async function start() {
   if (loading || playing) return;
   loading = true;
   const attempt = ++session;
+  if (mode === 'file' && !buffer && !fileUrl) {
+    loading = false;
+    $('message').textContent = '请先导入音频文件。';
+    return;
+  }
   try {
     await audio();
     if (attempt !== session) return;
@@ -1107,35 +1251,93 @@ async function start() {
     if (mode === 'mic') {
       const id = ++session;
       loading = true;
-      $('message').textContent = '等待麦克风授权…';
-      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      $('message').textContent = '等待授权…（麦克风 / 系统声音）';
+    
+      // 1. 先试麦克风
+      let s = null;
+      try {
+        s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        // NotFoundError / NotAllowedError 等都静默，继续尝试系统音频
+        console.warn('mic unavailable:', e.name);
+      }
+    
       if (id !== session) {
-        s.getTracks().forEach(t => t.stop());
+        if (s) s.getTracks().forEach(t => t.stop());
         return;
       }
-      stream = s;
-      source = ctx.createMediaStreamSource(s);
-      source.connect(analyser);
+    
+      // 2. 有麦克风就只用麦克风，不再弹系统音频的 picker
+      let sys = null;
+      if (!s) {
+        try {
+          sys = await navigator.mediaDevices.getDisplayMedia({
+            video: { width: 320, height: 180, frameRate: 1 },
+            audio: true
+          });
+          if (!sys.getAudioTracks().length) {
+            sys.getTracks().forEach(t => t.stop());
+            sys = null;
+          }
+        } catch (e) {
+          sys = null;
+        }
+        if (id !== session) {
+          if (sys) sys.getTracks().forEach(t => t.stop());
+          return;
+        }
+      }
+    
+      // 3. 两路都没有 → 报错
+      if (!s && !sys) {
+        loading = false;
+        $('message').textContent = '没有可用的音频输入：麦克风未检测到，系统声音也未授权。';
+        return;
+      }
+    
+      // 4. 接上 analyser
+      if (s) {
+        stream = s;
+        source = ctx.createMediaStreamSource(s);
+        source.connect(analyser);
+      }
+      if (sys) {
+        stream2 = sys;
+        source2 = ctx.createMediaStreamSource(new MediaStream(sys.getAudioTracks()));
+        source2.connect(analyser);
+      }
       master.gain.value = 0;
-      $('message').textContent = '正在监听麦克风；停止或切换输入即可关闭。';
+      $('message').textContent = s
+        ? '正在监听麦克风；停止或切换输入即可关闭。'
+        : '正在监听本机声音；停止或切换输入即可关闭。';
     } else {
       master.gain.value = +$('volume').value / 100;
 
-      if (mode === 'file' && buffer) {
-        source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.loop = LOOP;
-        source.connect(analyser);
-        source.onended = () => {
-          if (LOOP) return;
-          stop();
-          offset = 0;
-          $('seek').value = 0;
-          $('elapsed').textContent = '00:00';
-        };
-        source.start(0, offset);
-        playStartCtxTime = ctx.currentTime;
-        playStartOffset = offset;
+      if (mode === 'file') {
+        if (USE_DECODE_AUDIO_DATA && buffer) {
+          source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.loop = LOOP;
+          source.connect(analyser);
+          source.onended = () => {
+            if (LOOP) return;
+            stop();
+            offset = 0;
+            $('seek').value = 0;
+            $('elapsed').textContent = '00:00';
+          };
+          source.start(0, offset);
+          playStartCtxTime = ctx.currentTime;
+          playStartOffset = offset;
+          $('message').textContent = '音频仅在本机处理，不会上传。';
+        } else if (fileUrl) {
+          playMedia(fileUrl);
+          $('message').textContent = '音频仅在本机处理，不会上传。';
+        } else {
+          loading = false;
+          $('message').textContent = '请先导入音频文件。';
+          return;
+        }
       } else {
         [55, 82.41, 110, 164.81, 220, 329.63, 440, 659.25].forEach((freq, i) => {
           const osc = ctx.createOscillator();
@@ -1156,7 +1358,6 @@ async function start() {
           demoNodes.push(osc, lfo, v, lg);
         });
       }
-      $('message').textContent = '音频仅在本机处理，不会上传。';
     }
 
     started = ctx.currentTime;
@@ -1165,7 +1366,7 @@ async function start() {
   } catch (e) {
     stop();
     $('message').textContent = mode === 'mic'
-      ? '无法访问麦克风，请检查浏览器权限，或导入音频。'
+      ? '无法启动音频输入，请检查浏览器权限，或导入音频。'
       : '无法播放此音频，请尝试其他文件。';
   } finally {
     if (attempt === session || !playing) loading = false;
@@ -1176,23 +1377,23 @@ async function start() {
  *  文件读取：小于阈值直接读，否则分块读 + 进度
  * ============================================================ */
 const GB = 1073741824, MB = 1048576, KB = 1024;
-const DIRECT_READ_LIMIT = 100 * MB;
-const CHUNK = 1 * MB;
+const DIRECT_READ_LIMIT = 30 * MB;
+const CHUNK = 4 * MB;
 
 async function readFileWithProgress(file, onProgress, signal) {
   const total = file.size;
-  const out = new Uint8Array(total);     // 只分配一次
+  const out = new Uint8Array(total);
   let off = 0, lastYield = performance.now();
 
   while (off < total) {
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     const end = Math.min(off + CHUNK, total);
     const buf = await file.slice(off, end).arrayBuffer();
-    out.set(new Uint8Array(buf), off);   // 就地写入
+    out.set(new Uint8Array(buf), off);
     off = end;
     onProgress?.({ loaded: off, total, percent: off / total });
 
-    if (performance.now() - lastYield >= 12) {   // 按时间让出，不按块
+    if (performance.now() - lastYield >= 12) {
       await new Promise(r => setTimeout(r, 0));
       lastYield = performance.now();
     }
@@ -1200,7 +1401,6 @@ async function readFileWithProgress(file, onProgress, signal) {
   return out.buffer;
 }
 
-/* 统一入口：大文件带进度，小文件直读 */
 function loadFileBuffer(file, onProgress, signal) {
   if (file.size <= DIRECT_READ_LIMIT) return file.arrayBuffer();
   return readFileWithProgress(file, onProgress, signal);
@@ -1211,21 +1411,38 @@ function loadFileBuffer(file, onProgress, signal) {
  * ============================================================ */
 $('play').onclick = () => {
   if (playing) {
+    if (media) {
+      try { media.pause(); } catch (e) {}
+      playing = false;
+      update();
+      return;
+    }
     if (buffer && mode === 'file') {
       const elapsed = ctx.currentTime - playStartCtxTime;
       offset = (playStartOffset + elapsed) % buffer.duration;
-    } else {
-      offset += ctx.currentTime - started;
+      stop();
+      return;
     }
+    offset += ctx.currentTime - started;
     stop();
-  } else start();
+    return;
+  }
+  if (media) {
+    const p = media.play();
+    if (p && p.then) {
+      p.then(() => { if (media) { playing = true; update(); } }).catch(playFailed);
+    }
+    update();
+  } else {
+    start();
+  }
 };
 
 $('demo').onclick = () => {
   stop();
+  if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (e) {} fileUrl = ''; }
   mode = 'demo';
   offset = 0;
-  buffer = null;
   $('trackname').textContent = 'REACTOR / 内置信号';
   $('duration').textContent = 'DEMO / LOOP';
   $('elapsed').textContent = '00:00';
@@ -1236,10 +1453,10 @@ $('demo').onclick = () => {
 
 $('mic').onclick = () => {
   stop();
+  if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (e) {} fileUrl = ''; }
   mode = 'mic';
   offset = 0;
-  buffer = null;
-  $('trackname').textContent = 'MIC / 麦克风输入';
+  $('trackname').textContent = 'MIC / 本机音频';
   $('duration').textContent = 'LIVE';
   $('elapsed').textContent = '00:00';
   update();
@@ -1259,57 +1476,45 @@ $('file').onchange = async e => {
   stop();
   const id = session;
   loading = true;
-
-  const bigFile = f.size > DIRECT_READ_LIMIT;
-  const ac = new AbortController();
-  const onAbort = () => ac.abort();
-  window.addEventListener('pagehide', onAbort, { once: true });
-
-  const setMsg = msg => { if (id === session) $('message').textContent = msg; };
+  $('seek').disabled = true;
 
   try {
     await audio();
     if (id !== session) return;
 
-    setMsg(bigFile ? '正在读取音频...... 0%' : '正在读取音频......');
-    const arrayBuf = await loadFileBuffer(f, bigFile ? ({ loaded, total, percent }) => {
-      if (id !== session) return;
-      const pct = Math.round(percent * 100);
-      $('message').textContent =
-        `正在读取音频...... ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
-    } : null, ac.signal);
-
-    if (id !== session) return;
-
-    setMsg(bigFile ? '正在解码音频...... （这可能需要一个世纪）' : '正在解码音频......');
-
-    await new Promise(r => {requestAnimationFrame(() => requestAnimationFrame(r));setTimeout(r, 100);});
-    if (id !== session) return;
-
-    const decoded = await ctx.decodeAudioData(arrayBuf);   // 会 detach arrayBuf
-    if (id !== session) return;
-
-    buffer = decoded;
+    fileName = f.name;
     mode = 'file';
     offset = 0;
-    $('trackname').textContent = f.name;
-    $('duration').textContent = format(buffer.duration);
     $('elapsed').textContent = '00:00';
     $('seek').value = 0;
-    update();
+
+    if (USE_DECODE_AUDIO_DATA) {
+      buffer = await decodeFile(f, id);
+      if (id !== session || !buffer) return;
+      if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
+      $('trackname').textContent = f.name;
+      $('duration').textContent = format(buffer.duration);
+    } else {
+      if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
+      fileUrl = URL.createObjectURL(f);
+      buffer = null;
+      $('trackname').textContent = f.name;
+    }
+    
     loading = false;
+    update();
     await start();
-    setMsg('音频仅在本机处理，不会上传。');
   } catch (err) {
-    if (err.name === 'AbortError') return;
     console.warn('[load file]', err);
-    setMsg(err.name === 'EncodingError'
-      ? '该文件无法解码，请尝试 MP3 / M4A / WAV 音频。'
-      : '读取失败：可能文件过大或内存不足。');
+    if (id === session) {
+      loading = false;
+      $('message').textContent = err.name === 'EncodingError'
+        ? '该文件无法解码，请尝试 MP3 / M4A / WAV 音频。'
+        : '读取失败：可能文件过大或内存不足。';
+    }
   } finally {
-    window.removeEventListener('pagehide', onAbort);
-    if (id === session) loading = false;   // 只允许当前任务清 loading
-    e.target.value = '';                   // 允许再次选择同一个文件
+    if (id === session) loading = false;
+    e.target.value = '';
   }
 };
 
@@ -1330,45 +1535,79 @@ document.addEventListener('keydown', e => {
   }
 
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  if (mode !== 'file' || !buffer) return;
+  if (mode !== 'file') return;
+  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!isFinite(dur) || dur <= 0) return;
   e.preventDefault();
 
   const STEP = 5;
   const dir = e.key === 'ArrowRight' ? 1 : -1;
-  const cur = +$('seek').value / 100 * buffer.duration;
-  const next = Math.max(0, Math.min(buffer.duration, cur + dir * STEP));
-  $('seek').value = next / buffer.duration * 100;
-  $('seek').dispatchEvent(new Event('input'));
-  $('seek').dispatchEvent(new Event('change'));
+  const cur = media ? media.currentTime : (playing ? (playStartOffset + ctx.currentTime - playStartCtxTime) % dur : offset);
+  const next = Math.max(0, Math.min(dur, cur + dir * STEP));
+  $('seek').value = next / dur * 100;
+  $('elapsed').textContent = format(next);
+
+  if (media) {
+    media.currentTime = next;
+  } else if (buffer) {
+    const was = playing;
+    stop();
+    offset = next;
+    if (was) start();
+  }
 });
 
 $('seek').onkeydown = e => {
-  if (mode !== 'file' || !buffer) return;
+  if (mode !== 'file') return;
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!isFinite(dur) || dur <= 0) return;
   e.preventDefault();
+
   const STEP = 5;
   const dir = e.key === 'ArrowRight' ? 1 : -1;
-  const cur = +$('seek').value / 100 * buffer.duration;
-  const next = Math.max(0, Math.min(buffer.duration, cur + dir * STEP));
-  $('seek').value = next / buffer.duration * 100;
-  $('seek').dispatchEvent(new Event('input'));
-  $('seek').dispatchEvent(new Event('change'));
+  const cur = media
+    ? media.currentTime
+    : (playing ? (playStartOffset + ctx.currentTime - playStartCtxTime) % dur : offset);
+  const next = Math.max(0, Math.min(dur, cur + dir * STEP));
+  $('seek').value = next / dur * 100;
+  $('elapsed').textContent = format(next);
+
+  if (media) {
+    media.currentTime = next;
+  } else if (buffer) {
+    const was = playing;
+    stop();
+    offset = next;
+    if (was) start();
+  }
 };
 
 $('seek').oninput = () => {
-  if (mode !== 'file' || !buffer) return;
+  if (mode !== 'file') return;
+  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!isFinite(dur) || dur <= 0) return;
   seeking = true;
-  $('elapsed').textContent = format(+$('seek').value / 100 * buffer.duration);
+  $('elapsed').textContent = format(+$('seek').value / 100 * dur);
 };
 
 $('seek').onchange = () => {
-  if (mode !== 'file' || !buffer) {seeking = false;return};
-  const was = playing;
-  stop();
-  offset = +$('seek').value / 100 * buffer.duration;
-  $('elapsed').textContent = format(offset);
+  if (mode !== 'file') { seeking = false; return; }
+  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!isFinite(dur) || dur <= 0) { seeking = false; return; }
+  const next = +$('seek').value / 100 * dur;
   seeking = false;
-  if (was) start();
+
+  if (media) {
+    media.currentTime = next;
+    $('elapsed').textContent = format(next);
+  } else if (buffer) {
+    const was = playing;
+    stop();
+    offset = next;
+    $('elapsed').textContent = format(next);
+    if (was) start();
+  }
 };
 
 $('gain').oninput = e => {
