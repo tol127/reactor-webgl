@@ -36,7 +36,7 @@ h1 span{font:13px monospace;color:#697561;letter-spacing:1px}
 aside{background:var(--panel);border-left:1px solid var(--line);padding:27px 25px 18px}
 .panel-title{display:flex;justify-content:space-between;align-items:center;margin:4px 0 29px}
 .panel-title>span:first-child{font-size:18px}
-aside section{padding-bottom:23px;margin-bottom:23px;border-bottom:1px solid var(--line)}
+aside section{padding-bottom:12px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .caption{display:block;color:#8e998a;font:12px monospace;letter-spacing:1px;margin-bottom:17px}
 .source-tabs{display:flex;gap:6px;padding:4px;background:#101510;border:1px solid #31392d}
 .source-tabs button{flex:1;background:transparent;border:0;font-size:14px;padding:10px 0;color:#8e998a}

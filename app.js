@@ -11,8 +11,8 @@ const sg = spec.getContext('2d');
 /* ============================================================
  *  常量 / 状态
  * ============================================================ */
-let ctx, analyser, bins, wave, master, stream, source, stream2, source2, buffer;
-let media = null, mediaNode = null, fileUrl = '', fileName = '', decodeAbort = null;
+let ctx, analyser, bins, wave, master, stream, source, stream2, source2;
+let media = null, mediaNode = null, fileUrl = '', fileName = '';
 let started = 0, offset = 0, mode = 'demo', playing = false, loading = false;
 let session = 0, rafTime = 0;
 let angle = -0.4, tilt = 0.6, zoom = 1.15, drag = null;
@@ -21,8 +21,6 @@ let gain = 1.4, smoothing = 0.75, energy = 0;
 let smoothFundIndex = 0, smoothPeakIndex = 0, smooth = 0.8;
 let seeking = false;
 let fpsLast = 0, fpsFrames = 0;
-let playStartCtxTime = 0;
-let playStartOffset = 0;
 let sortedRods = null;
 let lastSortedAngle = NaN;
 
@@ -41,15 +39,14 @@ let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85];
 let EDGE_WIDTH = 1;
 let MAX_DPR = 2;
 let SCALE = 1;
-let USE_DECODE_AUDIO_DATA = false;   // true: decodeAudioData 整段解码；false: <audio> 流式
 
 zoom /= SCALE;
 
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.10.0';
-const DATE = '2026-12-22';
+const VERSION = '1.10.0-b';
+const DATE = '2026-12-23';
 
 /* ============================================================
  *  控制棒数据
@@ -955,7 +952,7 @@ function frame(t) {
   }
 
   // ---- Bloom 动态参数 ----
-  const bloomIntensity = Math.min(3.00, 1.35 + energy * 0.75);
+  const bloomIntensity = Math.min(3.00, 1.25 + energy * 0.75);
   const bloomThreshold = Math.max(0.15, 0.38 - energy * 0.25);
   Bloom.setParams({
     intensity: bloomIntensity,
@@ -1022,20 +1019,13 @@ function frame(t) {
     $('freq').innerHTML = (playing && peak > 0) ? Math.round(smoothPeakIndex * binHz) + '<small>Hz</small>' : '—<small>Hz</small>';
 
     if (playing && !seeking) {
-      let seconds;
       if (media && mode === 'file') {
         const dur = media.duration;
         const raw = media.currentTime;
         if (dur > 0 && isFinite(dur)) $('seek').value = raw / dur * 100;
         $('elapsed').textContent = format(raw);
-      } else if (buffer && mode === 'file') {
-        const elapsed = ctx.currentTime - playStartCtxTime;
-        const s = (playStartOffset + elapsed) % buffer.duration;
-        $('seek').value = s / buffer.duration * 100;
-        $('elapsed').textContent = format(s);
       } else {
-        seconds = offset + (ctx.currentTime - started);
-        $('elapsed').textContent = format(seconds);
+        $('elapsed').textContent = format(offset + (ctx.currentTime - started));
       }
     }
   }
@@ -1124,45 +1114,9 @@ function playMedia(srcUrl) {
   }
 }
 
-async function decodeFile(file, id) {
-  const ac = new AbortController();
-  decodeAbort = ac;
-  const bigFile = file.size > DIRECT_READ_LIMIT;
-  try {
-    $('message').textContent = bigFile ? '正在读取音频...... 0%' : '正在读取音频......';
-    const arrayBuf = await loadFileBuffer(file, bigFile ? ({ loaded, total, percent }) => {
-      if (id !== session) return;
-      const pct = Math.round(percent * 100);
-      $('message').textContent =
-        `正在读取音频...... ${pct}% (${(loaded / MB).toFixed(1)} / ${(total / MB).toFixed(1)} MB)`;
-    } : null, ac.signal);
-    if (id !== session) return;
-
-    $('message').textContent = bigFile ? '正在解码音频...... （这可能需要一个世纪）' : '正在解码音频......';
-    await new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 100); });
-    if (id !== session) return;
-
-    buffer = await ctx.decodeAudioData(arrayBuf);
-    if (id !== session) return;
-    return buffer;
-  } catch (err) {
-    if (err && err.name === 'AbortError') return null;
-    throw err;
-  } finally {
-    if (decodeAbort === ac) decodeAbort = null;
-  }
-}
-
 function stop() {
   session++;
   loading = false;
-  if (decodeAbort) { try { decodeAbort.abort(); } catch (e) {} decodeAbort = null; }
-  if (source) {
-    source.onended = null;
-    try { source.stop?.(); } catch (e) {}
-    source.disconnect();
-    source = null;
-  }
   if (media) {
     const src = media.src;
     media.onloadedmetadata = null;
@@ -1186,6 +1140,10 @@ function stop() {
     stream.getTracks().forEach(t => t.stop());
     stream = null;
   }
+  if (source) {
+    try { source.disconnect(); } catch (e) {}
+    source = null;
+  }
   if (source2) {
     try { source2.disconnect(); } catch (e) {}
     source2 = null;
@@ -1206,7 +1164,6 @@ function update() {
 
   let dur;
   if (media && isFinite(media.duration) && media.duration > 0) dur = format(media.duration);
-  else if (buffer && isFinite(buffer.duration) && buffer.duration > 0) dur = format(buffer.duration);
   else dur = (mode === 'file' ? '--:--' : mode === 'mic' ? 'LIVE' : 'DEMO / LOOP');
 
   if (mode === 'demo') {
@@ -1224,7 +1181,7 @@ function update() {
     ? '运行中 · ' + (mode === 'demo' ? '演示信号' : mode === 'mic' ? '实时输入' : '音频分析')
     : '待机 · ' + (mode === 'demo' ? '演示预览' : '已暂停');
   $('tracksub').textContent = playing ? '控制棒随频谱实时响应' : '点击播放，启动声场';
-  $('seek').disabled = !(mode === 'file' && (media || buffer));
+  $('seek').disabled = !(mode === 'file' && media);
 
   window.__dbg = {
     gl, Bloom, prog, vbo, A,
@@ -1239,7 +1196,7 @@ async function start() {
   if (loading || playing) return;
   loading = true;
   const attempt = ++session;
-  if (mode === 'file' && !buffer && !fileUrl) {
+  if (mode === 'file' && !fileUrl) {
     loading = false;
     $('message').textContent = '请先导入音频文件。';
     return;
@@ -1312,25 +1269,8 @@ async function start() {
         : '正在监听本机声音；停止或切换输入即可关闭。';
     } else {
       master.gain.value = +$('volume').value / 100;
-
       if (mode === 'file') {
-        if (USE_DECODE_AUDIO_DATA && buffer) {
-          source = ctx.createBufferSource();
-          source.buffer = buffer;
-          source.loop = LOOP;
-          source.connect(analyser);
-          source.onended = () => {
-            if (LOOP) return;
-            stop();
-            offset = 0;
-            $('seek').value = 0;
-            $('elapsed').textContent = '00:00';
-          };
-          source.start(0, offset);
-          playStartCtxTime = ctx.currentTime;
-          playStartOffset = offset;
-          $('message').textContent = '音频仅在本机处理，不会上传。';
-        } else if (fileUrl) {
+        if (fileUrl) {
           playMedia(fileUrl);
           $('message').textContent = '音频仅在本机处理，不会上传。';
         } else {
@@ -1374,39 +1314,6 @@ async function start() {
 }
 
 /* ============================================================
- *  文件读取：小于阈值直接读，否则分块读 + 进度
- * ============================================================ */
-const GB = 1073741824, MB = 1048576, KB = 1024;
-const DIRECT_READ_LIMIT = 30 * MB;
-const CHUNK = 4 * MB;
-
-async function readFileWithProgress(file, onProgress, signal) {
-  const total = file.size;
-  const out = new Uint8Array(total);
-  let off = 0, lastYield = performance.now();
-
-  while (off < total) {
-    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-    const end = Math.min(off + CHUNK, total);
-    const buf = await file.slice(off, end).arrayBuffer();
-    out.set(new Uint8Array(buf), off);
-    off = end;
-    onProgress?.({ loaded: off, total, percent: off / total });
-
-    if (performance.now() - lastYield >= 12) {
-      await new Promise(r => setTimeout(r, 0));
-      lastYield = performance.now();
-    }
-  }
-  return out.buffer;
-}
-
-function loadFileBuffer(file, onProgress, signal) {
-  if (file.size <= DIRECT_READ_LIMIT) return file.arrayBuffer();
-  return readFileWithProgress(file, onProgress, signal);
-}
-
-/* ============================================================
  *  事件绑定
  * ============================================================ */
 $('play').onclick = () => {
@@ -1415,12 +1322,6 @@ $('play').onclick = () => {
       try { media.pause(); } catch (e) {}
       playing = false;
       update();
-      return;
-    }
-    if (buffer && mode === 'file') {
-      const elapsed = ctx.currentTime - playStartCtxTime;
-      offset = (playStartOffset + elapsed) % buffer.duration;
-      stop();
       return;
     }
     offset += ctx.currentTime - started;
@@ -1470,50 +1371,34 @@ $('file').onchange = async e => {
   if (!f) return;
 
   if (f.name.toLowerCase().endsWith('.mkv')) {
-    console.warn('对 MKV 格式的支持不佳。建议使用 MP3 / MPA / M4A / FLAC 等格式。');
+    console.warn('对 MKV 格式的支持不佳。建议使用 MP3 / MP4 / M4A / FLAC 等格式。');
   }
 
   stop();
-  const id = session;
   loading = true;
   $('seek').disabled = true;
 
   try {
     await audio();
-    if (id !== session) return;
 
     fileName = f.name;
     mode = 'file';
     offset = 0;
     $('elapsed').textContent = '00:00';
     $('seek').value = 0;
-
-    if (USE_DECODE_AUDIO_DATA) {
-      buffer = await decodeFile(f, id);
-      if (id !== session || !buffer) return;
-      if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
-      $('trackname').textContent = f.name;
-      $('duration').textContent = format(buffer.duration);
-    } else {
-      if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
-      fileUrl = URL.createObjectURL(f);
-      buffer = null;
-      $('trackname').textContent = f.name;
-    }
+    
+    if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
+    fileUrl = URL.createObjectURL(f);
+    $('trackname').textContent = f.name;
     
     loading = false;
     update();
     await start();
   } catch (err) {
     console.warn('[load file]', err);
-    if (id === session) {
-      loading = false;
-      $('message').textContent = err.name === 'EncodingError'
-        ? '该文件无法解码，请尝试 MP3 / M4A / WAV 音频。'
-        : '读取失败：可能文件过大或内存不足。';
-    }
+    loading = false;
+    $('message').textContent = '读取失败：无法加载该音频文件。';
   } finally {
-    if (id === session) loading = false;
     e.target.value = '';
   }
 };
@@ -1536,56 +1421,43 @@ document.addEventListener('keydown', e => {
 
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   if (mode !== 'file') return;
-  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!media) return;
+  const dur = media.duration;
   if (!isFinite(dur) || dur <= 0) return;
   e.preventDefault();
 
   const STEP = 5;
   const dir = e.key === 'ArrowRight' ? 1 : -1;
-  const cur = media ? media.currentTime : (playing ? (playStartOffset + ctx.currentTime - playStartCtxTime) % dur : offset);
+  const cur = media.currentTime;
   const next = Math.max(0, Math.min(dur, cur + dir * STEP));
   $('seek').value = next / dur * 100;
   $('elapsed').textContent = format(next);
 
-  if (media) {
-    media.currentTime = next;
-  } else if (buffer) {
-    const was = playing;
-    stop();
-    offset = next;
-    if (was) start();
-  }
+  media.currentTime = next;
 });
 
 $('seek').onkeydown = e => {
   if (mode !== 'file') return;
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!media) return;
+  const dur = media.duration;
   if (!isFinite(dur) || dur <= 0) return;
   e.preventDefault();
 
   const STEP = 5;
   const dir = e.key === 'ArrowRight' ? 1 : -1;
-  const cur = media
-    ? media.currentTime
-    : (playing ? (playStartOffset + ctx.currentTime - playStartCtxTime) % dur : offset);
+  const cur = media.currentTime;
   const next = Math.max(0, Math.min(dur, cur + dir * STEP));
   $('seek').value = next / dur * 100;
   $('elapsed').textContent = format(next);
 
-  if (media) {
-    media.currentTime = next;
-  } else if (buffer) {
-    const was = playing;
-    stop();
-    offset = next;
-    if (was) start();
-  }
+  media.currentTime = next;
 };
 
 $('seek').oninput = () => {
   if (mode !== 'file') return;
-  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!media) return;
+  const dur = media.duration;
   if (!isFinite(dur) || dur <= 0) return;
   seeking = true;
   $('elapsed').textContent = format(+$('seek').value / 100 * dur);
@@ -1593,21 +1465,14 @@ $('seek').oninput = () => {
 
 $('seek').onchange = () => {
   if (mode !== 'file') { seeking = false; return; }
-  const dur = media ? media.duration : (buffer ? buffer.duration : 0);
+  if (!media) { seeking = false; return; }
+  const dur = media.duration;
   if (!isFinite(dur) || dur <= 0) { seeking = false; return; }
   const next = +$('seek').value / 100 * dur;
   seeking = false;
 
-  if (media) {
-    media.currentTime = next;
-    $('elapsed').textContent = format(next);
-  } else if (buffer) {
-    const was = playing;
-    stop();
-    offset = next;
-    $('elapsed').textContent = format(next);
-    if (was) start();
-  }
+  media.currentTime = next;
+  $('elapsed').textContent = format(next);
 };
 
 $('gain').oninput = e => {
