@@ -919,8 +919,8 @@ function buildGeometry() {
     vertOverflowWarned = true;
     console.warn('vertex buffer overflow: ' + vertNeeded + '/' + (writeMax / 6));
     $('message').innerHTML =
-      '<span style="color:#ff5a76">你看你乱调参数把顶点搞爆了吧，画面是不是缺一块？<br>' +
-      '需要 ' + vertNeeded + ' 顶点，你只给 ' + (writeMax / 6) + ' 顶点。<br>' +
+      '<span style="color:#ff5a76">顶点缓冲区溢出：<br>' +
+      '需要 ' + vertNeeded + ' 顶点，但最大只有 ' + (writeMax / 6) + ' 顶点。<br>' +
       '只画了' + (100 / (vertNeeded / (writeMax / 6))).toFixed(2) + '%。' + 
       '</span>';
   }
