@@ -39,17 +39,24 @@ let FBO_BLUR_PASSES = 4;
 let FULL_BLOOM = true;
 let BLOOM_TINT = false ,TINT_COLOR = [0.25, 0.75, 1.85];
 let EDGE_WIDTH = 1;
-let MAX_DPR = 2;
+let MAX_DPR = 3;
 let SCALE = 1;
-let USE_DECODE_AUDIO_DATA = false;   // true: decodeAudioData 整段解码；false: <audio> 流式
+let FULL_DECODE = false;
+let BLOOM_BASE_INTENSITY = 1.35;
+let BLOOM_BASE_THRESHOLD = 0.38;
+let BLOOM_GAIN_INTENSITY = 0.75;
+let BLOOM_DROP_THRESHOLD = 0.25;
+let BLOOM_RADIUS         = 1.5;
+let USE_MSAA = false;
+let MSAA_SAMPLES = 8;
 
 zoom /= SCALE;
 
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.10.0';
-const DATE = '2026-12-22';
+const VERSION = '1.11.0';
+const DATE = '2026-12-26';
 
 /* ============================================================
  *  控制棒数据
@@ -140,6 +147,46 @@ const A = {
   color: gl.getAttribLocation(prog, 'aColor')
 };
 
+/* ============================================================
+ *  localStorage 配置
+ * ============================================================ */
+let LOAD_SETTINGS = true;
+const CFG_KEY = 'reactor.settings';
+
+function loadConfig() {
+  const raw = localStorage.getItem(CFG_KEY);
+  if (!raw) return null;
+  const c = JSON.parse(raw);
+  try {
+    LOAD_SETTINGS = c.LOAD_SETTINGS;    
+  } catch (e) {
+    console.warn('[settings] load failed:', e);
+  }
+  if (c.LOAD_SETTINGS){
+    try {
+      if (typeof c.USE_MSAA === 'boolean') USE_MSAA = c.USE_MSAA;
+      if (typeof c.MSAA_SAMPLES === 'number')  MSAA_SAMPLES = c.MSAA_SAMPLES;
+      if (typeof c.FBO_SS === 'number') FBO_SS = c.FBO_SS;
+      if (typeof c.FBO_BLOOM === 'number') FBO_BLOOM = c.FBO_BLOOM;
+      if (typeof c.FULL_DECODE=== 'boolean') FULL_DECODE = c.FULL_DECODE;
+      if (typeof c.DRAW_DOT === 'boolean') DRAW_DOT = c.DRAW_DOT;
+      if (typeof c.DRAW_EDGE === 'boolean') DRAW_EDGE = c.DRAW_EDGE;
+      if (typeof c.EDGE_WIDTH === 'number')  EDGE_WIDTH = c.EDGE_WIDTH;
+      if (typeof c.BLOOM_BASE_INTENSITY === 'number') BLOOM_BASE_INTENSITY = c.BLOOM_BASE_INTENSITY;
+      if (typeof c.BLOOM_BASE_THRESHOLD === 'number') BLOOM_BASE_THRESHOLD = c.BLOOM_BASE_THRESHOLD;
+      if (typeof c.BLOOM_GAIN_INTENSITY === 'number') BLOOM_GAIN_INTENSITY = c.BLOOM_GAIN_INTENSITY;
+      if (typeof c.BLOOM_DROP_THRESHOLD === 'number') BLOOM_DROP_THRESHOLD = c.BLOOM_DROP_THRESHOLD;
+      if (typeof c.BLOOM_RADIUS === 'number') BLOOM_RADIUS = c.BLOOM_RADIUS;
+      return c;
+    } catch (e) {
+      console.warn('[settings] load failed:', e);
+      return null;
+    }
+  }
+}
+
+loadConfig();
+
 
 /* ============================================================
  *  Bloom 后处理模块
@@ -149,8 +196,8 @@ const Bloom = (function () {
   let gl = null;
   let width = 1, height = 1;
 
-  const MULTI_LEVEL = FBO_BLOOM > 1;
-  const LEVELS = MULTI_LEVEL ? Math.min(Math.max(FBO_BLOOM, 2), 4) : 0;
+  const MULTI_LEVEL = () => FBO_BLOOM > 1;
+  const LEVELS = () => FBO_BLOOM > 1 ? Math.min(Math.max(FBO_BLOOM, 2), 4) : 0;
 
   let bloomFBOs = [];
   let blurFBOs = [];
@@ -165,8 +212,8 @@ const Bloom = (function () {
   // ---- uniform location 缓存----
   let U = null;
 
-  let threshold = 0.25;
-  let intensity = 1.8;
+  let threshold = 1.0;
+  let intensity = 1.0;
   let radius = 2.5;
   let singleRadius = 2.8;
   let sceneHasAlpha = true;
@@ -424,7 +471,7 @@ const Bloom = (function () {
     
     if (!enabled) return;
 
-    let SS = FBO_SS;
+    let SS = Math.max(0.8, FBO_SS);
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
     if (Math.max(width, height) * SS > maxTex) SS = 1;
     sceneSS = SS;
@@ -437,8 +484,8 @@ const Bloom = (function () {
       
       if (FBO_BLOOM <= 0) return;
   
-      if (MULTI_LEVEL) {
-        for (let i = 0; i < LEVELS; i++) {
+      if (MULTI_LEVEL()) {
+        for (let i = 0; i < LEVELS(); i++) {
           const div = Math.pow(2, i + 1);
           const bw = Math.max(1, Math.floor(width / div));
           const bh = Math.max(1, Math.floor(height / div));
@@ -497,7 +544,7 @@ const Bloom = (function () {
       return;
     }
     
-    if (MULTI_LEVEL) endSceneMulti();
+    if (MULTI_LEVEL()) endSceneMulti();
     else endSceneSingle();
   }
 
@@ -511,7 +558,7 @@ const Bloom = (function () {
     gl.uniform1f(U.bright.uThreshold, threshold);
     drawQuad(progBright);
 
-    for (let i = 0; i < LEVELS; i++) {
+    for (let i = 0; i < LEVELS(); i++) {
       if (i > 0) {
         const cur = bloomFBOs[i];
         const prev = bloomFBOs[i - 1];
@@ -535,10 +582,10 @@ const Bloom = (function () {
 
     const weights = [0.9, 0.5, 0.3, 0.15];
     for (let i = 0; i < 4; i++) {
-      const tex = i < LEVELS ? bloomFBOs[i].tex : bloomFBOs[0].tex;
+      const tex = i < LEVELS() ? bloomFBOs[i].tex : bloomFBOs[0].tex;
       bindTexture(tex, i + 1);
       gl.uniform1i(U.compMulti.uBloom[i], i + 1);
-      gl.uniform1f(U.compMulti.uW[i], i < LEVELS ? weights[i] : 0);
+      gl.uniform1f(U.compMulti.uW[i], i < LEVELS() ? weights[i] : 0);
     }
     gl.uniform1f(U.compMulti.uIntensity, intensity);
     drawQuad(progCompositeMulti);
@@ -591,9 +638,12 @@ const Bloom = (function () {
 
   return {
     init, resize, beginScene, endScene, setParams,
-    get levels(){ return (FBO_BLOOM <= 0) ? 0 : (MULTI_LEVEL ? LEVELS : 1); },
+    get levels(){ return (FBO_BLOOM <= 0) ? 0 : (MULTI_LEVEL() ? LEVELS() : 1); },
     get ssaa()  { return sceneSS; },
-    get enabled(){ return enabled; }
+    get enabled(){ return enabled; },
+    get sceneFBO(){ return fboScene; }, 
+    get width(){ return width; },
+    get height(){ return height; }
   };
 
 })();
@@ -955,12 +1005,12 @@ function frame(t) {
   }
 
   // ---- Bloom 动态参数 ----
-  const bloomIntensity = Math.min(3.00, 1.35 + energy * 0.75);
-  const bloomThreshold = Math.max(0.15, 0.38 - energy * 0.25);
+  const bloomIntensity = Math.min(3.00, BLOOM_BASE_INTENSITY + energy * BLOOM_GAIN_INTENSITY);
+  const bloomThreshold = Math.max(0.15, BLOOM_BASE_THRESHOLD - energy * BLOOM_DROP_THRESHOLD);
   Bloom.setParams({
     intensity: bloomIntensity,
     threshold: bloomThreshold,
-    radius: 1.5
+    radius: BLOOM_RADIUS
   });
 
   // ---- 更新柱子高度 ----
@@ -1225,13 +1275,18 @@ function update() {
     : '待机 · ' + (mode === 'demo' ? '演示预览' : '已暂停');
   $('tracksub').textContent = playing ? '控制棒随频谱实时响应' : '点击播放，启动声场';
   $('seek').disabled = !(mode === 'file' && (media || buffer));
-
-  window.__dbg = {
-    gl, Bloom, prog, vbo, A,
-    version: VERSION, date: DATE,
-    gl2: GL2,
-    get vertexCount() { return vertCount; },
-    ext: gl.getExtension('EXT_disjoint_timer_query_webgl2')
+  
+  canvas.__msaa = {
+    get gl()     { return gl; },
+    get GL2()    { return GL2; },
+    get Bloom()  { return Bloom; },
+    get size()   { return size; },
+    get FBO_SS() { return FBO_SS; },
+    set FBO_SS(v){ FBO_SS = v; },
+    get USE_MSAA()     { return USE_MSAA; },
+    set USE_MSAA(v)    { USE_MSAA = !!v; },
+    get MSAA_SAMPLES() { return MSAA_SAMPLES; },
+    set MSAA_SAMPLES(v){ MSAA_SAMPLES = Math.max(2, Math.min(8, v | 0)); }
   };
 }
 
@@ -1314,7 +1369,7 @@ async function start() {
       master.gain.value = +$('volume').value / 100;
 
       if (mode === 'file') {
-        if (USE_DECODE_AUDIO_DATA && buffer) {
+        if (FULL_DECODE && buffer) {
           source = ctx.createBufferSource();
           source.buffer = buffer;
           source.loop = LOOP;
@@ -1374,7 +1429,7 @@ async function start() {
 }
 
 /* ============================================================
- *  文件读取：小于阈值直接读，否则分块读 + 进度
+ *  文件读取
  * ============================================================ */
 const GB = 1073741824, MB = 1048576, KB = 1024;
 const DIRECT_READ_LIMIT = 30 * MB;
@@ -1488,7 +1543,7 @@ $('file').onchange = async e => {
     $('elapsed').textContent = '00:00';
     $('seek').value = 0;
 
-    if (USE_DECODE_AUDIO_DATA) {
+    if (FULL_DECODE) {
       buffer = await decodeFile(f, id);
       if (id !== session || !buffer) return;
       if (fileUrl) { try { URL.revokeObjectURL(fileUrl); } catch (err) {} fileUrl = ''; }
@@ -1685,9 +1740,185 @@ window.addEventListener('pagehide', stop);
 size();
 requestAnimationFrame(frame);
 
+let c = (!GL2) ? 'c' : '';
 $('ssaa').textContent = Bloom.ssaa + 'x';
 $('bloomLevels').textContent = (!Bloom.enabled || Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
-$('version').textContent = 'v' + VERSION + ' ' + DATE;
+$('version').textContent = 'v' + VERSION + c + ' ' + DATE;
 $('scale').textContent = SCALE + 'x'
 
 update();
+
+/* ============================================================
+ *  设置
+ * ============================================================ */
+ 
+ function saveConfig() {
+  try {
+    localStorage.setItem(CFG_KEY, JSON.stringify({
+      FBO_SS,
+      FBO_BLOOM,
+      FULL_DECODE,
+      DRAW_DOT,
+      DRAW_EDGE,
+      EDGE_WIDTH,
+      LOAD_SETTINGS,
+      BLOOM_BASE_INTENSITY,
+      BLOOM_BASE_THRESHOLD,
+      BLOOM_GAIN_INTENSITY,
+      BLOOM_DROP_THRESHOLD,
+      BLOOM_RADIUS,
+      USE_MSAA,
+      MSAA_SAMPLES,
+    }));
+  } catch (e) {
+    console.warn('[settings] save failed:', e);
+  }
+}
+ 
+(function bindSettings() {
+  // 通用 number 绑定器
+  function bindNum(id, get, set, min, max, stepDecimals, fallback) {
+    const el = $(id);
+    if (!el) return;
+    el.value = String(get());
+    const commit = () => {
+      let v = parseFloat(el.value);
+      if (!isFinite(v)) v = fallback;
+      v = Math.max(min, Math.min(max, v));
+      if (stepDecimals !== undefined) {
+        const f = Math.pow(10, stepDecimals);
+        v = Math.round(v * f) / f;
+      }
+      set(v);
+      el.value = String(v);
+      saveConfig();
+    };
+    el.onchange = commit;
+    el.onblur   = commit;
+  }
+  
+  const ssSel     = $('set-ss');
+  const bloomSel  = $('set-bloom');
+  const decodeSel = $('set-dec');
+  const dotSel    = $('set-drawdot');
+  const edgeSel   = $('set-drawedge');
+  const saveSel   = $('set-save');
+  const msaaOnSel = $('set-msaa-on');
+  
+  // 回显当前值
+  ssSel.value    = String(FBO_SS);
+  bloomSel.value = String(FBO_BLOOM);
+  decodeSel.value = FULL_DECODE ? '1' : '0';
+
+  // ---- 超采样：0.8 ~ 2，步进 0.1，立即生效 ----
+  const commitSS = () => {
+    let v = parseFloat(ssSel.value);
+    if (!isFinite(v)) v = 2;
+    v = Math.max(0.8, Math.min(2, Math.round(v * 10) / 10));
+    FBO_SS = v;
+    ssSel.value = String(v);
+    saveConfig();
+    Bloom.resize(canvas.width, canvas.height);
+    $('ssaa').textContent = Bloom.ssaa + 'x';
+  };
+  ssSel.onchange = commitSS;
+  ssSel.onblur   = commitSS;
+
+  // ---- Bloom 级数：0 ~ 4 整数 ----
+  bloomSel.onchange = () => {
+    let v = parseInt(bloomSel.value, 10);
+    if (!isFinite(v)) v = 1;
+    v = Math.max(0, Math.min(4, v));
+    FBO_BLOOM = v;
+    bloomSel.value = String(v);
+    saveConfig();
+    Bloom.resize(canvas.width, canvas.height);
+    $('bloomLevels').textContent = (!Bloom.enabled || Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
+  };
+  
+  if (msaaOnSel) {
+    msaaOnSel.value = USE_MSAA ? '1' : '0';
+    msaaOnSel.onchange = () => {
+      USE_MSAA = msaaOnSel.value === '1';
+      saveConfig();
+      if (window.MSAA) window.MSAA.refresh();
+      if (USE_MSAA && !GL2) {
+        const msg = document.getElementById('message');
+        if (msg) msg.textContent = '兼容模式下 MSAA 不可用。';
+      }
+    };
+  }
+  
+  const msaaSamplesEl = $('set-msaa-samples');
+  if (msaaSamplesEl) {
+    msaaSamplesEl.value = String(MSAA_SAMPLES);
+    const commitS = () => {
+      let v = parseInt(msaaSamplesEl.value, 10);
+      if (!isFinite(v)) v = 8;
+      v = Math.max(1, Math.min(16, v));
+      MSAA_SAMPLES = v;
+      msaaSamplesEl.value = String(v);
+      saveConfig();
+      if (window.MSAA) window.MSAA.refresh();
+    };
+    msaaSamplesEl.onchange = commitS;
+    msaaSamplesEl.onblur   = commitS;
+  }
+
+  if (decodeSel){decodeSel.value = FULL_DECODE ? '1' : '0';decodeSel.onchange = () => {FULL_DECODE = decodeSel.value === '1'; saveConfig();};}
+  if (dotSel)   {dotSel.value  = DRAW_DOT      ? '1' : '0';dotSel.onchange = () => {DRAW_DOT = dotSel.value === '1'; saveConfig();};}
+  if (edgeSel)  {edgeSel.value = DRAW_EDGE     ? '1' : '0';edgeSel.onchange = () => {DRAW_EDGE = edgeSel.value === '1'; saveConfig();};}
+  if (saveSel)  {saveSel.value = LOAD_SETTINGS ? '1' : '0';saveSel.onchange = () => {LOAD_SETTINGS = saveSel.value === '1'; saveConfig();};}
+  
+  bindNum('set-edgewidth', () => EDGE_WIDTH,           v => EDGE_WIDTH           = v, 0, 5,   1, 1);
+  bindNum('set-bi',        () => BLOOM_BASE_INTENSITY, v => BLOOM_BASE_INTENSITY = v, 0, 5,   2, 1.35);
+  bindNum('set-bt',        () => BLOOM_BASE_THRESHOLD, v => BLOOM_BASE_THRESHOLD = v, 0, 2,   2, 0.38);
+  bindNum('set-beg',       () => BLOOM_GAIN_INTENSITY, v => BLOOM_GAIN_INTENSITY = v, 0, 3,   2, 0.75);
+  bindNum('set-bed',       () => BLOOM_DROP_THRESHOLD, v => BLOOM_DROP_THRESHOLD = v, 0, 2,   2, 0.25);
+  bindNum('set-br',        () => BLOOM_RADIUS,         v => BLOOM_RADIUS         = v, 0.5, 4, 1, 1.5);
+})();
+
+(function shiftUnlock() {
+  const sec = document.querySelector('#set-ss')?.closest('section');
+  if (!sec) return;
+  sec.hidden = true;
+
+  let n = 0, timer = 0;
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Shift' || e.repeat) return;
+    n++;
+    clearTimeout(timer);
+    if (n >= 2) { sec.hidden = false; }
+    if (n >= 4) { sec.hidden = true; n = 0; }
+    else timer = setTimeout(() => n = 0, 1200);
+  });
+})();
+
+(function longPressUnlock() {
+  const targets = ['footer', 'brand', 'tagline']
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+  if (!targets.length) return;
+
+  let timer = 0;
+  const open = () => {
+    clearTimeout(timer);
+    const sec = document.querySelector('#set-ss')?.closest('section');
+    if (sec) sec.hidden = !sec.hidden;
+  };
+  const start = () => {
+    clearTimeout(timer);
+    timer = setTimeout(open, 1000);
+  };
+  const cancel = () => clearTimeout(timer);
+
+  targets.forEach(el => {
+    el.addEventListener('touchstart', start, { passive: true });
+    el.addEventListener('touchend', cancel);
+    el.addEventListener('touchcancel', cancel);
+    el.addEventListener('touchmove', cancel, { passive: true });
+    el.addEventListener('mousedown', start);
+    el.addEventListener('mouseup', cancel);
+    el.addEventListener('mouseleave', cancel);
+  });
+})();
