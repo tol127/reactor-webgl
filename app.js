@@ -55,7 +55,7 @@ zoom /= SCALE;
 /* ============================================================
  *  版本
  * ============================================================ */
-const VERSION = '1.11.0';
+const VERSION = '1.11.1';
 const DATE = '2026-12-26';
 
 /* ============================================================
@@ -156,33 +156,38 @@ const CFG_KEY = 'reactor.settings';
 function loadConfig() {
   const raw = localStorage.getItem(CFG_KEY);
   if (!raw) return null;
-  const c = JSON.parse(raw);
+
+  let c;
   try {
-    LOAD_SETTINGS = c.LOAD_SETTINGS;    
+    c = JSON.parse(raw);
+  } catch (e) {
+    console.warn('[settings] parse failed:', e);
+    return null;
+  }
+
+  if (typeof c.LOAD_SETTINGS === 'boolean') LOAD_SETTINGS = c.LOAD_SETTINGS;
+
+  if (!LOAD_SETTINGS) return c;
+
+  try {
+    if (typeof c.USE_MSAA === 'boolean') USE_MSAA = c.USE_MSAA;
+    if (typeof c.MSAA_SAMPLES === 'number')  MSAA_SAMPLES = c.MSAA_SAMPLES;
+    if (typeof c.FBO_SS === 'number') FBO_SS = c.FBO_SS;
+    if (typeof c.FBO_BLOOM === 'number') FBO_BLOOM = c.FBO_BLOOM;
+    if (typeof c.FULL_DECODE === 'boolean') FULL_DECODE = c.FULL_DECODE;
+    if (typeof c.DRAW_DOT === 'boolean') DRAW_DOT = c.DRAW_DOT;
+    if (typeof c.DRAW_EDGE === 'boolean') DRAW_EDGE = c.DRAW_EDGE;
+    if (typeof c.EDGE_WIDTH === 'number') EDGE_WIDTH = c.EDGE_WIDTH;
+    if (typeof c.BLOOM_BASE_INTENSITY === 'number') BLOOM_BASE_INTENSITY = c.BLOOM_BASE_INTENSITY;
+    if (typeof c.BLOOM_BASE_THRESHOLD === 'number') BLOOM_BASE_THRESHOLD = c.BLOOM_BASE_THRESHOLD;
+    if (typeof c.BLOOM_GAIN_INTENSITY === 'number') BLOOM_GAIN_INTENSITY = c.BLOOM_GAIN_INTENSITY;
+    if (typeof c.BLOOM_DROP_THRESHOLD === 'number') BLOOM_DROP_THRESHOLD = c.BLOOM_DROP_THRESHOLD;
+    if (typeof c.BLOOM_RADIUS === 'number') BLOOM_RADIUS = c.BLOOM_RADIUS;
   } catch (e) {
     console.warn('[settings] load failed:', e);
   }
-  if (c.LOAD_SETTINGS){
-    try {
-      if (typeof c.USE_MSAA === 'boolean') USE_MSAA = c.USE_MSAA;
-      if (typeof c.MSAA_SAMPLES === 'number')  MSAA_SAMPLES = c.MSAA_SAMPLES;
-      if (typeof c.FBO_SS === 'number') FBO_SS = c.FBO_SS;
-      if (typeof c.FBO_BLOOM === 'number') FBO_BLOOM = c.FBO_BLOOM;
-      if (typeof c.FULL_DECODE=== 'boolean') FULL_DECODE = c.FULL_DECODE;
-      if (typeof c.DRAW_DOT === 'boolean') DRAW_DOT = c.DRAW_DOT;
-      if (typeof c.DRAW_EDGE === 'boolean') DRAW_EDGE = c.DRAW_EDGE;
-      if (typeof c.EDGE_WIDTH === 'number')  EDGE_WIDTH = c.EDGE_WIDTH;
-      if (typeof c.BLOOM_BASE_INTENSITY === 'number') BLOOM_BASE_INTENSITY = c.BLOOM_BASE_INTENSITY;
-      if (typeof c.BLOOM_BASE_THRESHOLD === 'number') BLOOM_BASE_THRESHOLD = c.BLOOM_BASE_THRESHOLD;
-      if (typeof c.BLOOM_GAIN_INTENSITY === 'number') BLOOM_GAIN_INTENSITY = c.BLOOM_GAIN_INTENSITY;
-      if (typeof c.BLOOM_DROP_THRESHOLD === 'number') BLOOM_DROP_THRESHOLD = c.BLOOM_DROP_THRESHOLD;
-      if (typeof c.BLOOM_RADIUS === 'number') BLOOM_RADIUS = c.BLOOM_RADIUS;
-      return c;
-    } catch (e) {
-      console.warn('[settings] load failed:', e);
-      return null;
-    }
-  }
+
+  return c;
 }
 
 loadConfig();
@@ -793,7 +798,7 @@ function pushDisc(cx, cy, rx, ry, col, SEG) {
 }
 
 /* ============================================================
- *  几何构建（单缓冲：外圈 + 刻度 + 全部棒几何）
+ *  几何构建
  * ============================================================ */
 function buildGeometry() {
   updateCameraCache();
@@ -960,6 +965,22 @@ Bloom.init(gl, Math.max(1, canvas.width || 800), Math.max(1, canvas.height || 60
 
 new ResizeObserver(size).observe(canvas);
 new ResizeObserver(size).observe(spec);
+
+/* ============================================================
+ *  MSAA 接口
+ * ============================================================ */
+ canvas.__msaa = {
+  get gl()     { return gl; },
+  get GL2()    { return GL2; },
+  get Bloom()  { return Bloom; },
+  get size()   { return size; },
+  get FBO_SS() { return FBO_SS; },
+  set FBO_SS(v){ FBO_SS = v; },
+  get USE_MSAA()      { return USE_MSAA; },
+  set USE_MSAA(v)     { USE_MSAA = !!v; },
+  get MSAA_SAMPLES()  { return MSAA_SAMPLES; },
+  set MSAA_SAMPLES(v) { MSAA_SAMPLES = Math.max(2, Math.min(8, v | 0)); }
+};
 
 /* ============================================================
  *  主循环
@@ -1275,19 +1296,6 @@ function update() {
     : '待机 · ' + (mode === 'demo' ? '演示预览' : '已暂停');
   $('tracksub').textContent = playing ? '控制棒随频谱实时响应' : '点击播放，启动声场';
   $('seek').disabled = !(mode === 'file' && (media || buffer));
-  
-  canvas.__msaa = {
-    get gl()     { return gl; },
-    get GL2()    { return GL2; },
-    get Bloom()  { return Bloom; },
-    get size()   { return size; },
-    get FBO_SS() { return FBO_SS; },
-    set FBO_SS(v){ FBO_SS = v; },
-    get USE_MSAA()     { return USE_MSAA; },
-    set USE_MSAA(v)    { USE_MSAA = !!v; },
-    get MSAA_SAMPLES() { return MSAA_SAMPLES; },
-    set MSAA_SAMPLES(v){ MSAA_SAMPLES = Math.max(2, Math.min(8, v | 0)); }
-  };
 }
 
 async function start() {
@@ -1304,7 +1312,7 @@ async function start() {
     if (attempt !== session) return;
 
     if (mode === 'mic') {
-      const id = ++session;
+      const id = session;
       loading = true;
       $('message').textContent = '等待授权…（麦克风 / 系统声音）';
     
@@ -1424,7 +1432,7 @@ async function start() {
       ? '无法启动音频输入，请检查浏览器权限，或导入音频。'
       : '无法播放此音频，请尝试其他文件。';
   } finally {
-    if (attempt === session || !playing) loading = false;
+    if (attempt === session) loading = false;
   }
 }
 
@@ -1467,6 +1475,7 @@ function loadFileBuffer(file, onProgress, signal) {
 $('play').onclick = () => {
   if (playing) {
     if (media) {
+      offset = media.currentTime;
       try { media.pause(); } catch (e) {}
       playing = false;
       update();
@@ -1776,106 +1785,77 @@ update();
 }
  
 (function bindSettings() {
-  // 通用 number 绑定器
-  function bindNum(id, get, set, min, max, stepDecimals, fallback) {
-    const el = $(id);
-    if (!el) return;
-    el.value = String(get());
-    const commit = () => {
-      let v = parseFloat(el.value);
+  const el = id => $(id);
+
+  function commitBool(id, get, set, after) {
+    const node = el(id);
+    if (!node) return;
+    node.value = get() ? '1' : '0';
+    node.onchange = () => {
+      const v = node.value === '1';
+      set(v);
+      saveConfig();
+      after?.(v);
+    };
+  }
+
+  function commitNum(id, get, set, min, max, dec, fallback, after) {
+    const node = el(id);
+    if (!node) return;
+    node.value = String(get());
+    const apply = () => {
+      let v = parseFloat(node.value);
       if (!isFinite(v)) v = fallback;
       v = Math.max(min, Math.min(max, v));
-      if (stepDecimals !== undefined) {
-        const f = Math.pow(10, stepDecimals);
+      if (dec !== undefined) {
+        const f = 10 ** dec;
         v = Math.round(v * f) / f;
       }
       set(v);
-      el.value = String(v);
+      node.value = String(v);
       saveConfig();
+      after?.(v);
     };
-    el.onchange = commit;
-    el.onblur   = commit;
+    node.onchange = apply;
+    node.onblur = apply;
   }
-  
-  const ssSel     = $('set-ss');
-  const bloomSel  = $('set-bloom');
-  const decodeSel = $('set-dec');
-  const dotSel    = $('set-drawdot');
-  const edgeSel   = $('set-drawedge');
-  const saveSel   = $('set-save');
-  const msaaOnSel = $('set-msaa-on');
-  
-  // 回显当前值
-  ssSel.value    = String(FBO_SS);
-  bloomSel.value = String(FBO_BLOOM);
-  decodeSel.value = FULL_DECODE ? '1' : '0';
 
-  // ---- 超采样：0.8 ~ 2，步进 0.1，立即生效 ----
-  const commitSS = () => {
-    let v = parseFloat(ssSel.value);
-    if (!isFinite(v)) v = 2;
-    v = Math.max(0.8, Math.min(2, Math.round(v * 10) / 10));
-    FBO_SS = v;
-    ssSel.value = String(v);
-    saveConfig();
+  // 布尔
+  commitBool('set-dec',      () => FULL_DECODE,   v => FULL_DECODE = v);
+  commitBool('set-drawdot',  () => DRAW_DOT,      v => DRAW_DOT = v);
+  commitBool('set-drawedge', () => DRAW_EDGE,     v => DRAW_EDGE = v);
+  commitBool('set-save',     () => LOAD_SETTINGS, v => LOAD_SETTINGS = v);
+
+  // 数字
+  commitNum('set-edgewidth', () => EDGE_WIDTH,           v => EDGE_WIDTH = v,           0, 5, 1, 1);
+  commitNum('set-bi',        () => BLOOM_BASE_INTENSITY, v => BLOOM_BASE_INTENSITY = v, 0, 5, 2, 1.35);
+  commitNum('set-bt',        () => BLOOM_BASE_THRESHOLD, v => BLOOM_BASE_THRESHOLD = v, 0, 2, 2, 0.38);
+  commitNum('set-beg',       () => BLOOM_GAIN_INTENSITY, v => BLOOM_GAIN_INTENSITY = v, 0, 3, 2, 0.75);
+  commitNum('set-bed',       () => BLOOM_DROP_THRESHOLD, v => BLOOM_DROP_THRESHOLD = v, 0, 2, 2, 0.25);
+  commitNum('set-br',        () => BLOOM_RADIUS,         v => BLOOM_RADIUS = v,         0.5, 4, 1, 1.5);
+
+  // SSAA
+  commitNum('set-ss', () => FBO_SS, v => FBO_SS = v, 0.8, 2, 1, 2, v => {
     Bloom.resize(canvas.width, canvas.height);
     $('ssaa').textContent = Bloom.ssaa + 'x';
-  };
-  ssSel.onchange = commitSS;
-  ssSel.onblur   = commitSS;
+  });
 
-  // ---- Bloom 级数：0 ~ 4 整数 ----
-  bloomSel.onchange = () => {
-    let v = parseInt(bloomSel.value, 10);
-    if (!isFinite(v)) v = 1;
-    v = Math.max(0, Math.min(4, v));
-    FBO_BLOOM = v;
-    bloomSel.value = String(v);
-    saveConfig();
+  // Bloom 级数
+  commitNum('set-bloom', () => FBO_BLOOM, v => FBO_BLOOM = v, 0, 4, 0, 1, v => {
     Bloom.resize(canvas.width, canvas.height);
     $('bloomLevels').textContent = (!Bloom.enabled || Bloom.levels <= 0) ? 'OFF' : Bloom.levels + 'x';
-  };
-  
-  if (msaaOnSel) {
-    msaaOnSel.value = USE_MSAA ? '1' : '0';
-    msaaOnSel.onchange = () => {
-      USE_MSAA = msaaOnSel.value === '1';
-      saveConfig();
-      if (window.MSAA) window.MSAA.refresh();
-      if (USE_MSAA && !GL2) {
-        const msg = document.getElementById('message');
-        if (msg) msg.textContent = '兼容模式下 MSAA 不可用。';
-      }
-    };
-  }
-  
-  const msaaSamplesEl = $('set-msaa-samples');
-  if (msaaSamplesEl) {
-    msaaSamplesEl.value = String(MSAA_SAMPLES);
-    const commitS = () => {
-      let v = parseInt(msaaSamplesEl.value, 10);
-      if (!isFinite(v)) v = 8;
-      v = Math.max(1, Math.min(16, v));
-      MSAA_SAMPLES = v;
-      msaaSamplesEl.value = String(v);
-      saveConfig();
-      if (window.MSAA) window.MSAA.refresh();
-    };
-    msaaSamplesEl.onchange = commitS;
-    msaaSamplesEl.onblur   = commitS;
-  }
+  });
 
-  if (decodeSel){decodeSel.value = FULL_DECODE ? '1' : '0';decodeSel.onchange = () => {FULL_DECODE = decodeSel.value === '1'; saveConfig();};}
-  if (dotSel)   {dotSel.value  = DRAW_DOT      ? '1' : '0';dotSel.onchange = () => {DRAW_DOT = dotSel.value === '1'; saveConfig();};}
-  if (edgeSel)  {edgeSel.value = DRAW_EDGE     ? '1' : '0';edgeSel.onchange = () => {DRAW_EDGE = edgeSel.value === '1'; saveConfig();};}
-  if (saveSel)  {saveSel.value = LOAD_SETTINGS ? '1' : '0';saveSel.onchange = () => {LOAD_SETTINGS = saveSel.value === '1'; saveConfig();};}
-  
-  bindNum('set-edgewidth', () => EDGE_WIDTH,           v => EDGE_WIDTH           = v, 0, 5,   1, 1);
-  bindNum('set-bi',        () => BLOOM_BASE_INTENSITY, v => BLOOM_BASE_INTENSITY = v, 0, 5,   2, 1.35);
-  bindNum('set-bt',        () => BLOOM_BASE_THRESHOLD, v => BLOOM_BASE_THRESHOLD = v, 0, 2,   2, 0.38);
-  bindNum('set-beg',       () => BLOOM_GAIN_INTENSITY, v => BLOOM_GAIN_INTENSITY = v, 0, 3,   2, 0.75);
-  bindNum('set-bed',       () => BLOOM_DROP_THRESHOLD, v => BLOOM_DROP_THRESHOLD = v, 0, 2,   2, 0.25);
-  bindNum('set-br',        () => BLOOM_RADIUS,         v => BLOOM_RADIUS         = v, 0.5, 4, 1, 1.5);
+  // MSAA on
+  commitBool('set-msaa-on', () => USE_MSAA, v => USE_MSAA = v, v => {
+    if (window.MSAA) window.MSAA.refresh();
+    if (v && !GL2) $('message').textContent = '兼容模式下 MSAA 不可用。';
+  });
+
+  // MSAA samples
+  commitNum('set-msaa-samples', () => MSAA_SAMPLES, v => MSAA_SAMPLES = v, 1, 16, 0, 8, () => {
+    if (window.MSAA) window.MSAA.refresh();
+  });
 })();
 
 (function shiftUnlock() {
